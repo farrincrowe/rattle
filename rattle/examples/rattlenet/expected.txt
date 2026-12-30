@@ -1,0 +1,8 @@
+RattleNet IPv4
+Address: 192.168.1.19/24
+Mask: 255.255.255.0
+Network: 192.168.1.0
+Broadcast: 192.168.1.255
+First host: 192.168.1.1
+Last host: 192.168.1.254
+Usable hosts: 254

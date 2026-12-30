@@ -1,0 +1,9 @@
+load("//tests:defs.bzl", "program_test")
+
+program_test(
+    name = "rattlenet",
+    arguments = ["192.168.1.19/24"],
+    interpret = False,
+    output = "expected.txt",
+    deps = ["//library/std"],
+)

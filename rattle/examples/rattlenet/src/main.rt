@@ -1,0 +1,171 @@
+//! Offline IPv4 CIDR calculator. /31 uses both point-to-point endpoints.
+
+#[total]
+fn decimal(bytes: &[u8]) -> Option<u8> {
+    let mut value = 0u16;
+    if bytes.len() == 0 || bytes.len() > 3 {
+        return None;
+    }
+    let mut rest = bytes;
+    while let [digit, tail @ ..] = rest {
+        if *digit < b'0' || *digit > b'9' || value > 25 {
+            return None;
+        }
+        value = value * 10 + (*digit - b'0') as u16;
+        if value > 255 || (value == 0 && tail.len() != 0) {
+            return None;
+        }
+        rest = tail;
+    }
+    Some(value as u8)
+}
+
+#[total]
+fn field<'a>(input: &'a [u8], separator: u8) -> Option<(u8, &'a [u8])> {
+    let mut index = 0;
+    while index < input.len() && index < 4 {
+        if input[index] == separator {
+            let (digits, rest) = input.split_at(index);
+            return Some((decimal(digits)?, rest.split_at(1).1));
+        }
+        index += 1;
+    }
+    None
+}
+
+#[total]
+fn pack(a: u8, b: u8, c: u8, d: u8) -> u32
+    ensures { result ≡ a * 16777216 + b * 65536 + c * 256 + d }
+{
+    (a as u32) * 16777216 + (b as u32) * 65536 + (c as u32) * 256 + d as u32
+}
+
+#[total]
+fn parse(input: &[u8]) -> Option<(u32, u8)>
+    ensures { elim result [ None ↦ ⊤ | Some pair ↦ pair.1 ≤ 32 ] }
+{
+    let (a, rest) = field(input, b'.')?;
+    let (b, rest) = field(rest, b'.')?;
+    let (c, rest) = field(rest, b'.')?;
+    let (d, rest) = field(rest, b'/')?;
+    let prefix = decimal(rest)?;
+    if prefix > 32 { return None; }
+    Some((pack(a, b, c, d), prefix))
+}
+
+#[total]
+fn wildcard(prefix: u8) -> u32
+    requires { prefix ≤ 32 }
+    ensures { result ≡ 4294967295 / 2 ^ prefix }
+{
+    if prefix == 32 { 0 } else { 4294967295u32 >> prefix }
+}
+
+#[derive(Drop)]
+struct Subnet {
+    mask: u32,
+    network: u32,
+    high: u32,
+    first: u32,
+    last: u32,
+    count: u64,
+}
+
+#[total]
+fn subnet(ip: u32, prefix: u8) -> Subnet
+    requires { prefix ≤ 32 }
+    ensures mask { result.mask ≡ 4294967295 - (4294967295 / 2 ^ prefix) }
+    ensures network { result.network ≡ bit_and ip result.mask }
+    ensures high { result.high ≡ bit_or ip (4294967295 / 2 ^ prefix) }
+    ensures first { result.first ≡ bit_or result.network (cond (ltb prefix 31) 1 0) }
+    ensures last { result.last ≡ bit_and result.high (cond (ltb prefix 31) 4294967294 4294967295) }
+    ensures count { result.count ≡ (4294967295 / 2 ^ prefix + 1) - (cond (ltb prefix 31) 2 0) }
+{
+    let wild = wildcard(prefix);
+    let mask = !wild;
+    let network = ip & mask;
+    let high = ip | wild;
+    // For /0 through /30, setting or clearing the low bit skips the reserved endpoints.
+    let skip = if prefix < 31 { 1u32 } else { 0u32 };
+    let first = network | skip;
+    let last = high & !skip;
+    let count = (wild as u64 + 1).saturating_sub(2 * skip as u64);
+    Subnet { mask, network, high, first, last, count }
+}
+
+#[derive(Drop)]
+struct Group {
+    prefix: u8,
+    net: Subnet,
+    addresses: Vec<u32>,
+}
+
+#[unconfined]
+fn show(label: &str, ip: u32, suffix: &str) {
+    println!("{label}: {}.{}.{}.{}{suffix}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+}
+
+#[unconfined]
+fn report(group: &Group) {
+    let net = &group.net;
+    let prefix = group.prefix;
+    let suffix = format!("/{prefix}");
+    for address in &group.addresses {
+        show("Address", *address, &suffix);
+    }
+    show("Mask", net.mask, "");
+    show("Network", net.network, "");
+    if prefix < 31 {
+        show("Broadcast", net.high, "");
+    } else {
+        println!("Broadcast: N/A");
+    }
+    show("First host", net.first, "");
+    show("Last host", net.last, "");
+    println!("Usable hosts: {}", net.count);
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut args = std::env::args();
+    let _ = args.next_bytes();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut count = 0usize;
+    while let Some(text) = args.next_bytes() {
+        let Some(next) = count.checked_add(1) else { return 2; };
+        let Some((ip, prefix)) = parse(text) else {
+            eprintln!("Invalid IPv4 CIDR at argument {}. Example: 192.168.1.19/24", next);
+            return 2;
+        };
+        count = next;
+        let net = subnet(ip, prefix);
+        let mut found = false;
+        for group in &mut groups {
+            if group.prefix == prefix && group.net.network == net.network {
+                group.addresses.push(ip);
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            let mut addresses = Vec::new();
+            addresses.push(ip);
+            groups.push(Group { prefix, net, addresses });
+        }
+    }
+    if count == 0 {
+        eprintln!("Usage: rattlenet A.B.C.D/PREFIX [...]");
+        return 2;
+    }
+    println!("RattleNet IPv4");
+    if count > 1 {
+        println!("Addresses: {count} | Subnets: {}", groups.len());
+    }
+    for group in &groups {
+        if count > 1 {
+            println!();
+        }
+        report(group);
+    }
+    0
+}
