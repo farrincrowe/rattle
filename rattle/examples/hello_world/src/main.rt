@@ -1,0 +1,34 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Hello World with verified stdout handling adapted from tests/programs/inputs/echo.
+
+#![never_panics]
+
+use std::io;
+
+const OUTPUT: u32 = 1;
+
+/// A write may take only some of the bytes.
+fn print(text: &[u8]) -> u8
+    requires io { [] ≡ io.old }
+    always io { specs.Own (specs.Printing text.now) io.log }
+    ensures io { specs.Exits text.now result io.new }
+{
+    let mut bytes = text;
+    while bytes.len() > 0 {
+        match io::write(OUTPUT, bytes) {
+            Ok(written) => bytes = bytes.split_at(written).1,
+            Err(_) => return 1,
+        }
+    }
+    0
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own (specs.Printing specs.greeting) io.log }
+    ensures io { specs.Exits specs.greeting result (specs.all_calls io.log) }
+{
+    print(b"Hello, world!\n")
+}
